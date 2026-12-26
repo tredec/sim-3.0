@@ -1,125 +1,202 @@
-import { log10, add, subtract } from "./helpers.js";
+import { add } from "./helpers";
+import { BaseCost, FirstFreeCost } from "./cost";
+import { BaseValue } from "./value";
+import Currency from "./currency";
 
 interface variableData {
+  currency: Currency;
+  name: string;
   level?: number;
-  cost: costTypes;
-  varBase?: number;
-  value?: number | string;
-  stepwisePowerSum?: { default?: boolean; length?: number; base?: number };
-  firstFreeCost?: boolean;
+  cost: BaseCost;
+  valueScaling: BaseValue;
 }
 
 export default class Variable {
+  /** Data used to initialize the variable */
   data: variableData;
+  /** Currency used to buy the variable */
+  currency: Currency;
+  /** Variable name */
+  name: string;
+  /** Variable level */
   level: number;
+  /** Current cost of the variable */
   cost: number;
+  /** Current value of the variable */
   value: number;
-  stepwisePowerSum: { default?: boolean; length: number; base: number };
-  varBase: number;
-  firstFreeCost: number;
-  isZero: boolean;
+  /**
+   * Value used for hotab coasting.
+   *
+   * Original Cap is the original max level bought of the variable when the strat was ran without coasting.
+   */
+  originalCap: number;
+  /**
+   * Value used for hotab coasting.
+   *
+   * This is the level cap of the variable for coasting rules.
+   */
+  startCapAt: number;
+  /**
+   * Value used for hotab coasting.
+   *
+   * If the variable should be bought according to coasting rules.
+   */
+  shouldBuy: boolean;
+  /**
+   * Value used for hotab coasting.
+   *
+   * If a fork will be created to see if this variable will be bought, according to coasting rules.
+   */
+  shouldFork: boolean;
+  /** Value model of the variable */
+  valueScaling: BaseValue;
 
   constructor(data: variableData) {
     this.data = data;
+    this.currency = data.currency;
+    this.name = data.name;
     this.level = 0;
     this.cost = 0;
     this.value = 0;
-    this.isZero = false;
-    this.stepwisePowerSum = { length: 0, base: 0 };
-    this.varBase = 0;
-    this.firstFreeCost = 0;
+    this.valueScaling = this.data.valueScaling;
+    this.originalCap = Infinity;
+    this.startCapAt = Infinity;
+    this.shouldBuy = true;
+    this.shouldFork = false;
     this.init();
   }
+  /**
+   * Initializes the variable level, cost and value
+   */
   init() {
     this.level = this.data.level ?? 0;
     this.cost = this.data.cost.getCost(this.level);
-    this.value = typeof this.data.value === "number" || typeof this.data.value === "string" ? parseValue(String(this.data.value)) : 0;
-    this.isZero = false;
-    if (this.value === -Infinity) {
-      this.value = 0;
-      this.isZero = true;
+    this.value = this.valueScaling.recomputeValue(this.level);
+
+    if(this.data.cost instanceof FirstFreeCost && this.level == 0) {
+      this.buy();
     }
-    this.stepwisePowerSum =
-      this.data.stepwisePowerSum?.default === true
-        ? { base: 2, length: 10 }
-        : typeof this.data.stepwisePowerSum?.base === "number" && typeof this.data.stepwisePowerSum?.length === "number"
-        ? { base: this.data.stepwisePowerSum.base, length: this.data.stepwisePowerSum.length }
-        : { base: 0, length: 0 };
-    this.varBase = this.data.varBase ? this.data.varBase : 10;
-    this.firstFreeCost = this.data.firstFreeCost === true ? 1 : 0;
-    if (this.data.firstFreeCost) this.buy();
   }
+  /** This group of methods will facilitate hard-stopping a variable during coasting */
+  /**
+   * Sets the original cap to the given value.
+   *
+   * The original cap is the variable level it has when doing the strat without coasting.
+   */
+  setOriginalCap(originalCap: number) {
+    this.originalCap = originalCap;
+  }
+  /**
+   * Sets the coasting cap of the variable to original cap - capDelta
+   * @param capDelta number of levels that the original cap should be reduced by
+   */
+  configureCap(capDelta: number) {
+    let startCapAt = this.originalCap - capDelta;
+    if(startCapAt < 1) {
+      startCapAt = 1;
+    }
+    this.startCapAt = startCapAt;
+  }
+  /**
+   * Outputs a string to output the last level of the variable to the user
+   * @param lastLevel last level of the variable
+   * @returns string to output to the user in the stratExtra output
+   */
+  prepareExtraForCap(lastLevel: number) {
+    let actualLast = lastLevel || this.level;
+    return ` ${this.name}: ${actualLast}` // ${this.name}delta: ${this.originalCap - actualLast}`
+  }
+  /**
+   * If the coasting cap is reaches
+   * @returns true if the coasting cap is reached
+   */
+  coastingCapReached() {
+    return this.level >= this.startCapAt;
+  }
+  /**
+   * The sim needs to stop buying this variable according to coasting rules.
+   */
+  stopBuying() {
+    this.shouldBuy = false;
+  }
+  /**
+   * If the variable level is strictly under its original cap
+   * @returns true if the variable level is under its original cap
+   */
+  underOriginalCap() {
+    return this.level < this.originalCap;
+  }
+  /**
+   * If the variable level is strictly above its original cap.
+   *
+   * This can be used to indicate the sim to stop forking
+   * @returns true if the variable level is above its original cap
+   */
+  aboveOriginalCap() {
+    return this.level > this.originalCap;
+  }
+  /**
+   * Updates the level, value and cost of the variable that has been bought
+   */
   buy() {
-    if (this.stepwisePowerSum.base !== 0) {
-      this.value = this.isZero
-        ? Math.log10(this.stepwisePowerSum.base) * Math.floor(this.level / this.stepwisePowerSum.length)
-        : add(this.value, Math.log10(this.stepwisePowerSum.base) * Math.floor(this.level / this.stepwisePowerSum.length));
-      this.isZero = false;
-    } else this.value = Math.log10(this.varBase) * (this.level + 1);
+    this.value = this.valueScaling.computeNewValue(this.value, this.level);
     this.level++;
-    this.cost = this.data.cost.getCost(this.level - this.firstFreeCost);
+    this.cost = this.data.cost.getCost(this.level);
   }
+  /**
+   * Returns the cost to go for level N to level N+1
+   * @param level N
+   * @returns cost to go from N to N+1 (coast displayed when the variable is at level N)
+   */
+  getCostForLevel(level: number): number {
+    return this.data.cost.getCost(level);
+  }
+  /**
+   * Returns the cost to go for level N to level N+1
+   * @param from N
+   * @param to M
+   * @returns cost to go from N to M
+   */
+  getCostForLevels(from: number, to: number): number {
+    let totalCost = this.getCostForLevel(from);
+    for (let i = from + 1; i < to; i++) {
+      totalCost = add(totalCost, this.getCostForLevel(i));
+    }
+    return totalCost;
+  }
+  /**
+   * Recomputes the value of the variable
+   */
   reCalculate() {
-    if (this.stepwisePowerSum.base !== 0) {
-      const intPart = Math.floor(this.level / this.stepwisePowerSum.length);
-      const modPart = this.level - intPart * this.stepwisePowerSum.length;
-      const d = this.stepwisePowerSum.length / (this.stepwisePowerSum.base - 1);
-      this.value = subtract(Math.log10(d + modPart) + Math.log10(this.stepwisePowerSum.base) * intPart, Math.log10(d));
-    } else this.value = Math.log10(this.varBase) * this.level;
+    this.value = this.valueScaling.recomputeValue(this.level);
   }
+  /**
+   * Resets the variable level
+   */
   reset() {
     this.init();
   }
-}
-
-function parseValue(val: string) {
-  if (val === "Infinity") throw "Variable value reached Infinity";
-  if (val === "0") return -Infinity;
-  if (/[e]/.test(val)) return log10(val);
-  return Math.log10(Number(val));
-}
-
-type costTypes = ExponentialCost | CompositeCost | StepwiseCost;
-
-export class CompositeCost {
-  cutoff: number;
-  cost1: costTypes;
-  cost2: costTypes;
-  constructor(cutoff: number, cost1: costTypes, cost2: costTypes) {
-    this.cutoff = cutoff;
-    this.cost1 = cost1;
-    this.cost2 = cost2;
-  }
-  getCost(level: number): number {
-    return level < this.cutoff ? this.cost1.getCost(level) : this.cost2.getCost(level - this.cutoff);
-  }
-}
-export class ExponentialCost {
-  cost: number;
-  costInc: number;
   /**
-   * ExponentialCost constructor
-   * @param {number} base BaseCost of the variable
-   * @param {number} costInc Cost Increase of the variable
-   * @param {boolean} log2 States whether the cost increase is log2 or not - optional, default: false
+   * Creates a copy of the variable
+   * @param currency If the currency reference should change, the new reference can be put here
+   * @returns a copy of the variable
    */
-  constructor(base: number | string, costInc: number | string, log2: boolean | null = false) {
-    this.cost = parseValue(String(base));
-    this.costInc = parseValue(String(costInc));
-    if (log2) this.costInc = Math.log10(2) * 10 ** this.costInc;
-  }
-  getCost(level: number) {
-    return this.cost + this.costInc * level;
-  }
-}
-export class StepwiseCost {
-  stepLength: number;
-  cost: costTypes;
-  constructor(stepLength: number, cost: costTypes) {
-    this.stepLength = stepLength;
-    this.cost = cost;
-  }
-  getCost(level: number): number {
-    return this.cost.getCost(Math.floor(level / this.stepLength));
+  copy(currency?: Currency): Variable {
+    let varData = {
+      currency: currency ?? this.currency,
+      name: this.name,
+      level: this.data.level,
+      cost: this.data.cost.copy(),
+      valueScaling: this.data.valueScaling.copy(),
+    }
+    let copy = new Variable(varData);
+    copy.level = this.level;
+    copy.cost = this.cost;
+    copy.value = this.value;
+    copy.startCapAt = this.startCapAt;
+    copy.originalCap = this.originalCap;
+    copy.shouldBuy = this.shouldBuy;
+    copy.shouldFork = this.shouldFork;
+    return copy
   }
 }

@@ -1,57 +1,165 @@
-import { global } from "../../Sim/main.js";
-import { add, createResult, l10, subtract, sleep, l2 } from "../../Utils/helpers.js";
-import Variable, { ExponentialCost } from "../../Utils/variable.js";
-import { specificTheoryProps, theoryClass, conditionFunction } from "../theory.js";
-
-export default async function sl(data: theoryData): Promise<simResult> {
-  const sim = new slSim(data);
-  const res = await sim.simulate();
-  return res;
-}
+import { global } from "../../Sim/main";
+import Variable from "../../Utils/variable";
+import { ExponentialValue, StepwisePowerSumValue } from "../../Utils/value";
+import { ExponentialCost, FirstFreeCost } from '../../Utils/cost';
+import { add, l10, subtract, l2, toCallables, getBestResult, getLastLevel } from "../../Utils/helpers";
+import { traditionalConverter } from "../../Utils/progressConversion";
+import traditionalTheoryClass from "../traditionalTheory";
 
 type theory = "SL";
 
-class slSim extends theoryClass<theory> implements specificTheoryProps {
-  curMult: number;
-  rho: number;
+const converter: ProgressValueConverterRho = traditionalConverter({
+  tauFactor: 0.4,
+  multExponent: 0.375
+});
+
+const SL: TheoryInterface<theory> = {
+  simulate: sl,
+  converter
+};
+
+export default SL;
+
+async function sl(data: theoryData<theory>): Promise<simResult<theory>> {
+  let res;
+  if(!data.strat.includes("Coast")) {
+    const sim = new slSim(data);
+    res = await sim.simulate();
+  }
+  else {
+    let data2: theoryData<theory> = JSON.parse(JSON.stringify(data));
+    if(data2.strat == "SLCoast") {
+      data2.strat = "SLStopA";
+    }
+    else if(data.strat == "SLdCoast") {
+      data2.strat = "SLStopAd";
+    }
+    const sim1 = new slSim(data2);
+    const res1 = await sim1.simulate();
+    const lastA1 = getLastLevel("a1", res1.boughtVars);
+    const lastA2 = getLastLevel("a2", res1.boughtVars);
+    const lastB1 = getLastLevel("b1", res1.boughtVars);
+    const lastB2 = getLastLevel("b2", res1.boughtVars);
+    const sim2 = new slSim(data);
+
+    sim2.variables[0].setOriginalCap(lastA1);
+    sim2.variables[1].setOriginalCap(lastA2);
+    sim2.variables[2].setOriginalCap(lastB1);
+    sim2.variables[3].setOriginalCap(lastB2);
+
+    const rho = converter.convertTo(data.input, "rho");
+
+    if(data.strat == "SLCoast") {
+      // These are based on sim results:
+      if (rho <= 10) {
+        sim2.variables[0].configureCap(5);
+      } else if (rho <= 110) {
+        sim2.variables[0].configureCap(4);
+      } else if (rho <= 200) {
+        sim2.variables[0].configureCap(3);
+      } else {
+        sim2.variables[0].configureCap(2);
+      }
+
+      sim2.variables[1].configureCap(1);
+
+      if (rho <= 50) {
+        sim2.variables[2].configureCap(3);
+      } else if (rho <= 100) {
+        sim2.variables[2].configureCap(2);
+      } else {
+        sim2.variables[2].configureCap(1);
+      }
+
+      if (rho <= 150 || rho >= 1400) {
+        sim2.variables[3].configureCap(1);
+      } else {
+        sim2.variables[3].configureCap(0);
+      }
+    }
+    else if(data.strat == "SLdCoast") {
+      if (rho <= 110) {
+        sim2.variables[0].configureCap(4);
+      } else if (rho <= 220) {
+        sim2.variables[0].configureCap(3);
+      } else {
+        sim2.variables[0].configureCap(2);
+      }
+      sim2.variables[1].configureCap(1);
+
+      if (rho <= 50) {
+        sim2.variables[2].configureCap(3);
+      } else if (rho <= 120) {
+        sim2.variables[2].configureCap(2);
+      } else {
+        sim2.variables[2].configureCap(1);
+      }
+
+      if (rho <= 120 || rho >= 1450) {
+        sim2.variables[3].configureCap(1);
+      } else {
+        sim2.variables[3].configureCap(0);
+      }
+    }
+    res = await sim2.simulate();
+  }
+  return res;
+}
+
+class slSim extends traditionalTheoryClass<theory> {
   rho2: number;
   rho3: number;
   inverseE_Gamma: number;
 
-  getBuyingConditions() {
-    const conditions: { [key in stratType[theory]]: Array<boolean | conditionFunction> } = {
+  getBuyingConditions(): conditionFunction[] {
+    const conditions: Record<stratType[theory], (boolean | conditionFunction)[]> = {
       SL: [true, true, true, true],
-      SLStopA: [() => this.curMult < 4.5, () => this.curMult < 4.5, () => this.curMult < 6, () => this.curMult < 6],
-      SLStopAd: [
-        () => this.curMult < 4.5 && this.variables[0].cost + l10(2 * (this.variables[0].level % 3) + 0.0001) < this.variables[1].cost,
+      SLStopA: [
         () => this.curMult < 4.5,
-        () => this.curMult < 6 && this.variables[2].cost + l10(this.variables[2].cost % 4) < this.variables[3].cost,
+        () => this.curMult < 4.5,
+        () => this.curMult < 6,
+        () => this.curMult < 6
+      ],
+      SLCoast: [
+        () => this.variables[0].shouldBuy,
+        () => this.variables[1].shouldBuy,
+        () => this.variables[2].shouldBuy,
+        () => this.variables[3].shouldBuy
+      ],
+      SLStopAd: [
+        () => this.curMult < 4.5 && this.variables[0].cost + l10(2 * (this.variables[0].level % 3) + 1) < this.variables[1].cost,
+        () => this.curMult < 4.5,
+        () => this.curMult < 6 && this.variables[2].cost + l10(1 + this.variables[2].level % 4) < this.variables[3].cost,
         () => this.curMult < 6,
       ],
-      SLMS: [() => this.curMult < 4, () => this.curMult < 4, () => this.curMult < 7.5, () => this.curMult < 7.5],
-      SLMSd: [
-        () => this.curMult < 4 && this.variables[0].cost + l10(2 * (this.variables[0].level % 3) + 0.0001) < this.variables[1].cost,
+      SLdCoast: [
+        () => this.variables[0].shouldBuy && this.variables[0].cost + l10(2 * (this.variables[0].level % 3) + 1) < this.variables[1].cost,
+        () => this.variables[1].shouldBuy,
+        () => this.variables[2].shouldBuy && this.variables[2].cost + l10(1 + this.variables[2].level % 4) < this.variables[3].cost,
+        () => this.variables[3].shouldBuy,
+      ],
+      SLMS: [
         () => this.curMult < 4,
-        () => this.curMult < 7.5 && this.variables[2].cost + l10(this.variables[2].cost % 4) < this.variables[3].cost,
+        () => this.curMult < 4,
+        () => this.curMult < 7.5,
+        () => this.curMult < 7.5
+      ],
+      SLMSd: [
+        () => this.curMult < 4 && this.variables[0].cost + l10(2 * (this.variables[0].level % 3) + 1) < this.variables[1].cost,
+        () => this.curMult < 4,
+        () => this.curMult < 7.5 && this.variables[2].cost + l10(1 + this.variables[2].level % 4) < this.variables[3].cost,
         () => this.curMult < 7.5,
       ],
     };
-    const condition = conditions[this.strat].map((v) => (typeof v === "function" ? v : () => v));
-    return condition;
+    return toCallables(conditions[this.strat]);
   }
-  getMilestoneConditions() {
-    const conditions: Array<conditionFunction> = [() => true, () => true, () => true, () => true];
+  getVariableAvailability(): conditionFunction[] {
+    const conditions: conditionFunction[] = [() => true, () => true, () => true, () => true];
     return conditions;
   }
-  getTotMult(val: number) {
-    return Math.max(0, val * this.tauFactor * 0.375);
-  }
-  updateMilestones(): void {
-    const maxVal = Math.max(this.lastPub, this.maxRho);
-    let milestoneCount = Math.min(13, Math.floor(maxVal / 25));
-    this.milestones = [0, 0, 0, 0];
-    let priority = [4, 3, 1, 2];
-    if ((this.strat === "SLMS" || this.strat === "SLMSd") && maxVal >= 25 && maxVal <= 300) {
+  getMilestonePriority(): number[] {
+    const maxVal = Math.max(this.lastPubRho, this.maxRho);
+    if ((this.strat.includes("MS")) && maxVal >= 25 && maxVal <= 300) {
       //when to swap to a3exp (increasing rho2dot) before b1b2
       let emg_Before_b1b2 = 5;
       //when to swap to rho2 exp before b1b2
@@ -82,71 +190,62 @@ class slSim extends theoryClass<theory> implements specificTheoryProps {
         r2exp_Before_b1b2 = 2;
       }
       const minCost = Math.min(this.variables[2].cost, this.variables[3].cost);
-      if (this.rho + l10(emg_Before_b1b2) < minCost) {
+      if (this.rho.value + l10(emg_Before_b1b2) < minCost) {
         //b12 exp
-        priority = [4, 3, 1, 2];
-      } else if (this.curMult > 4.5 || this.rho + l10(r2exp_Before_b1b2) > minCost) {
+        return [3, 2, 0, 1];
+      } else if (this.curMult > 4.5 || this.rho.value + l10(r2exp_Before_b1b2) > minCost) {
         //rho2 exp
-        priority = [1, 2, 4, 3];
-      } else if (this.rho + l10(emg_Before_b1b2) > minCost && this.rho + l10(r2exp_Before_b1b2) < minCost) {
+        return [0, 1, 3, 2];
+      } else if (this.rho.value + l10(emg_Before_b1b2) > minCost && this.rho.value + l10(r2exp_Before_b1b2) < minCost) {
         //a3 boost
-        priority = [2, 1, 4, 3];
+        return [1, 0, 3, 2];
       }
     }
-    const max = [3, 5, 2, 2];
-    for (let i = 0; i < priority.length; i++) {
-      while (this.milestones[priority[i] - 1] < max[priority[i] - 1] && milestoneCount > 0) {
-        this.milestones[priority[i] - 1]++;
-        milestoneCount--;
-      }
-    }
+    return [3, 2, 0, 1];
   }
-  updateInverseE_Gamma = (x: number) => {
+  updateInverseE_Gamma(x: number) {
     const y = l10(l10(2) / Math.LOG10E + x / Math.LOG10E + l10(Math.PI) / Math.LOG10E) - (l10(2) + x);
     this.inverseE_Gamma = 0 - Math.LOG10E - add(subtract(y, y + y - l10(2)), y + y + y + l10(6));
   };
-  constructor(data: theoryData) {
-    super(data);
-    this.totMult = this.getTotMult(data.rho);
-    this.curMult = 0;
-    this.rho = 0;
+  constructor(data: theoryData<theory>) {
+    super(data, converter, {
+      pubUnlockRho: 10
+    });
     this.rho2 = 0;
     this.rho3 = 0;
-    this.varNames = ["a1", "a2", "b1", "b2"];
+    this.milestoneUnlockSteps = 25;
+    this.milestonesMax = [3, 5, 2, 2];
     this.variables = [
-      new Variable({ cost: new ExponentialCost(1, 0.369 * l2(10), true), stepwisePowerSum: { base: 3.5, length: 3 }, firstFreeCost: true }),
-      new Variable({ cost: new ExponentialCost(175, 10), varBase: 2 }),
-      new Variable({ cost: new ExponentialCost(500, 0.649 * l2(10), true), stepwisePowerSum: { base: 6.5, length: 4 } }),
-      new Variable({ cost: new ExponentialCost(1000, 0.926 * l2(10), true), varBase: 2 }),
+      new Variable({ currency: this.rho, name: "a1", cost: new FirstFreeCost(new ExponentialCost(1, 0.369 * l2(10), true)), valueScaling: new StepwisePowerSumValue(3.5, 3)}),
+      new Variable({ currency: this.rho, name: "a2", cost: new ExponentialCost(175, 10), valueScaling: new ExponentialValue(2) }),
+      new Variable({ currency: this.rho, name: "b1", cost: new ExponentialCost(500, 0.649 * l2(10), true), valueScaling: new StepwisePowerSumValue(6.5, 4) }),
+      new Variable({ currency: this.rho, name: "b2", cost: new ExponentialCost(1000, 0.926 * l2(10), true), valueScaling: new ExponentialValue(2) }),
     ];
     this.inverseE_Gamma = 0;
-    this.conditions = this.getBuyingConditions();
-    this.milestoneConditions = this.getMilestoneConditions();
+    this.simEndConditions.push(() => this.curMult > 15);
     this.updateMilestones();
   }
-  async simulate() {
-    let pubCondition = false;
-    while (!pubCondition) {
+  async simulate(): Promise<simResult<theory>> {
+    while (!this.endSimulation()) {
       if (!global.simulating) break;
-      if ((this.ticks + 1) % 500000 === 0) await sleep();
       this.tick();
-      if (this.rho > this.maxRho) this.maxRho = this.rho;
-      if (this.lastPub < 300) this.updateMilestones();
-      this.curMult = 10 ** (this.getTotMult(this.maxRho) - this.totMult);
+      this.updateSimStatus();
+      if (this.lastPubRho < 300) this.updateMilestones();
       this.buyVariables();
-      pubCondition =
-        (global.forcedPubTime !== Infinity
-          ? this.t > global.forcedPubTime
-          : this.t > this.pubT * 2 || this.pubRho > this.cap[0] || this.curMult > 15) && this.pubRho > 10;
-      this.ticks++;
+      for(let varIndex = 0; varIndex < this.variables.length; varIndex++) {
+        if(this.variables[varIndex].shouldFork) await this.doForkVariable(varIndex);
+      }
+      this.pubTableCollector.collectData(this);
     }
-    this.pubMulti = 10 ** (this.getTotMult(this.pubRho) - this.totMult);
-    const result = createResult(this, "");
-
-    while (this.boughtVars[this.boughtVars.length - 1].timeStamp > this.pubT) this.boughtVars.pop();
-    global.varBuy.push([result[7], this.boughtVars]);
-
-    return result;
+    this.trimBoughtVars();
+    let extra = '';
+    if(this.strat.includes("Coast")) {
+      extra += this.variables[0].prepareExtraForCap(getLastLevel("a1", this.boughtVars))
+      extra += this.variables[1].prepareExtraForCap(getLastLevel("a2", this.boughtVars))
+      extra += this.variables[2].prepareExtraForCap(getLastLevel("b1", this.boughtVars))
+      extra += this.variables[3].prepareExtraForCap(getLastLevel("b2", this.boughtVars))
+    }
+    return getBestResult(this.createResult(extra), this.bestForkRes);
   }
   tick() {
     const rho3dot = this.variables[2].value * (1 + 0.02 * this.milestones[2]) + this.variables[3].value * (1 + 0.02 * this.milestones[3]);
@@ -162,29 +261,41 @@ class slSim extends theoryClass<theory> implements specificTheoryProps {
     this.rho2 = add(this.rho2, Math.max(0, rho2dot) + l10(this.dt));
 
     const rhodot = this.rho2 * (1 + this.milestones[0] * 0.02) * 0.5 + this.inverseE_Gamma;
-    this.rho = add(this.rho, rhodot + this.totMult + l10(this.dt));
-
-    this.t += this.dt / 1.5;
-    this.dt *= this.ddt;
-    if (this.maxRho < this.recovery.value) this.recovery.time = this.t;
-
-    this.tauH = (this.maxRho - this.lastPub) / (this.t / 3600);
-    if (this.maxTauH < this.tauH || this.maxRho >= this.cap[0] - this.cap[1] || this.pubRho < 10 || global.forcedPubTime !== Infinity) {
-      this.maxTauH = this.tauH;
-      this.pubT = this.t;
-      this.pubRho = this.maxRho;
-    }
+    this.rho.add(rhodot + this.totMult + l10(this.dt));
   }
-  buyVariables() {
-    for (let i = this.variables.length - 1; i >= 0; i--)
-      while (true) {
-        if (this.rho > this.variables[i].cost && this.conditions[i]() && this.milestoneConditions[i]()) {
-          if (this.maxRho + 5 > this.lastPub) {
-            this.boughtVars.push({ variable: this.varNames[i], level: this.variables[i].level + 1, cost: this.variables[i].cost, timeStamp: this.t });
-          }
-          this.rho = subtract(this.rho, this.variables[i].cost);
-          this.variables[i].buy();
-        } else break;
+  copyFrom(other: this) {
+    super.copyFrom(other);
+    this.rho2 = other.rho2;
+    this.rho3 = other.rho3;
+    this.inverseE_Gamma = other.inverseE_Gamma;
+  }
+  copy() {
+    let sim = new slSim(this.getDataForCopy());
+    sim.copyFrom(this);
+    return sim;
+  }
+  onVariablePurchased(id: number) {
+    if(
+        this.strat.includes("Coast") &&
+        this.variables[id].shouldBuy &&
+        this.variables[id].coastingCapReached()
+    ) {
+      if(this.strat == "SLCoast") {
+        if(this.variables[id].level < this.variables[id].originalCap + (id === 0 ? 4 : 2)) {
+          this.variables[id].shouldFork = true;
+        }
+        else {
+          this.variables[id].stopBuying();
+        }
       }
+      else {
+        if(this.variables[id].level < this.variables[id].originalCap + (id === 0 ? 3 : 2)) {
+          this.variables[id].shouldFork = true;
+        }
+        else {
+          this.variables[id].stopBuying();
+        }
+      }
+    }
   }
 }

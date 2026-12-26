@@ -1,52 +1,68 @@
-import jsonData from "../Data/data.json" assert { type: "json" };
-import { global } from "./main.js";
+import jsonData from "../Data/data.json" with { type: "json" };
 
-const stratData = convertConditions((<unknown>structuredClone(jsonData.theories)) as theoryDataType);
+const stratConditionArgs = ["very_active", "active", "semi_idle", "idle", "tau", "rho", "laststrat"];
 
-type args = [boolean, boolean, boolean, boolean, number, string];
+type stratConditionFunction = (
+  very_active: boolean,
+  active: boolean,
+  semi_idle: boolean,
+  idle: boolean,
+  tau: number,
+  rho: number,
+  laststrat: string
+) => boolean;
 
-type conditionFunctions = (...args: args) => boolean;
-
-type stratDataType = {
-  [key: string]: {
-    stratFilterCondition: conditionFunctions;
-    forcedCondition: conditionFunctions;
+type TheoryStratDataType<T extends theoryType> = { 
+  strats: {
+    [key in stratType[T]]: {
+      stratFilterCondition: stratConditionFunction;
+      forcedCondition: stratConditionFunction;
+    };
   };
 };
 
-type theoryDataType = {
-  [key: string]: { strats: stratDataType; tauFactor?: number };
+type StratsDataType = {
+  [key in theoryType]: TheoryStratDataType<key>
 };
 
-function convertConditions(theoryData: theoryDataType) {
-  for (const theory of Object.keys(theoryData)) {
-    delete theoryData[theory].tauFactor;
-    for (const strat of Object.keys(theoryData[theory].strats)) {
-      theoryData[theory].strats[strat].stratFilterCondition = Function(parseExpression(<string>(<unknown>theoryData[theory].strats[strat].stratFilterCondition))) as conditionFunctions;
-      theoryData[theory].strats[strat].forcedCondition = Function(parseExpression(<string>(<unknown>theoryData[theory].strats[strat].forcedCondition))) as conditionFunctions;
+const stratData = convertConditions(structuredClone(jsonData.theories) as TheoryDataStructure);
+
+function buildTheoryStratFilters<T extends theoryType>(
+  theoryData: TheoryDataStructure[T]
+): TheoryStratDataType<T> {
+  const strats: Record<string, any> = {};
+  for (const strat of (Object.keys(theoryData.strats) as stratType[T][])) {
+    strats[strat] = {
+      stratFilterCondition: Function(...stratConditionArgs, parseExpression(theoryData.strats[strat].stratFilterCondition)) as stratConditionFunction,
+      forcedCondition: Function(...stratConditionArgs, parseExpression(theoryData.strats[strat].forcedCondition ?? "")) as stratConditionFunction
     }
   }
-  return theoryData;
+  return { strats } as TheoryStratDataType<T>;
+}
+
+function convertConditions(theoryData: TheoryDataStructure): StratsDataType {
+  const returnedData: Record<theoryType, any> = {} as any;
+  for (const theory of (Object.keys(theoryData) as theoryType[])) {
+    returnedData[theory] = buildTheoryStratFilters(theoryData[theory]);
+  }
+  return returnedData as StratsDataType;
 }
 
 function parseExpression(expression: string) {
   if (!expression) return "return true";
   expression = expression.replace(/-/g, "_");
   expression = expression.toLowerCase();
-  expression = expression.replace(/very_active/g, "arguments[0]");
-  expression = expression.replace(/active/g, "arguments[1]");
-  expression = expression.replace(/semi_idle/g, "arguments[2]");
-  expression = expression.replace(/idle/g, "arguments[3]");
-  expression = expression.replace(/rho/g, "arguments[4]");
-  expression = expression.replace(/laststrat/g, "arguments[5]");
   return `return ${expression}`;
 }
 
-export function getStrats(theory: theoryType, rho: number, type: string, lastStrat: string): Array<string> {
-  const res = [];
-  const args = [...jsonData.stratCategories.map((v) => v === type), rho, lastStrat] as args;
-  for (const strat of Object.keys(stratData[theory].strats)) {
-    if ((stratData[theory].strats[strat].stratFilterCondition(...args) || !global.stratFilter) && stratData[theory].strats[strat].forcedCondition(...args)) res.push(strat);
+export function getStrats<T extends theoryType>(theory: T, tau: number, rho: number, type: string, lastStrat: string, stratFilter = true): stratType[T][] {
+  const strats: stratType[T][] = [];
+  const args = [...jsonData.stratCategories.map((v) => v === type), tau, rho, lastStrat] as [boolean, boolean, boolean, boolean, number, number, string];
+  for (const strat of (Object.keys(stratData[theory].strats) as stratType[T][])) {
+    if (
+      (stratData[theory].strats[strat].stratFilterCondition(...args) || !stratFilter) 
+      && stratData[theory].strats[strat].forcedCondition(...args)
+    ) strats.push(strat);
   }
-  return res;
+  return strats;
 }

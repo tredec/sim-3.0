@@ -1,254 +1,393 @@
-import { global } from "../../Sim/main.js";
-import { add, createResult, l10, subtract, sleep } from "../../Utils/helpers.js";
-import Variable, { ExponentialCost } from "../../Utils/variable.js";
-import { specificTheoryProps, theoryClass, conditionFunction } from "../theory.js";
-
-export default async function t4(data: theoryData): Promise<simResult> {
-  const sim = new t4Sim(data);
-  const res = await sim.simulate(data);
-  return res;
-}
+import { global } from "../../Sim/main";
+import Variable from "../../Utils/variable";
+import { ExponentialValue, StepwisePowerSumValue } from "../../Utils/value";
+import { ExponentialCost, FirstFreeCost } from '../../Utils/cost';
+import {
+  add,
+  l10,
+  subtract,
+  getLastLevel,
+  getR9multiplier,
+  toCallables,
+  getBestResult,
+} from "../../Utils/helpers";
+import { traditionalConverter } from "../../Utils/progressConversion";
+import traditionalTheoryClass from "../traditionalTheory";
 
 type theory = "T4";
 
-class t4Sim extends theoryClass<theory> implements specificTheoryProps {
-  recursionValue: number;
-  rho: number;
-  curMult: number;
-  q: number;
-  variableSum: number;
+const converter: ProgressValueConverterRho = traditionalConverter({
+  r9Affected: true,
+  multExponent: 0.165,
+  multFactor: -l10(4)
+});
 
-  getBuyingConditions() {
-    const conditions: { [key in stratType[theory]]: Array<boolean | conditionFunction> } = {
-      T4: new Array(8).fill(true),
-      T4C12: [true, true, ...new Array(6).fill(false)],
-      T4C3: [false, false, true, ...new Array(3).fill(false), true, true],
-      T4C4: [...new Array(3).fill(false), true, false, false, true, true],
-      T4C5: [...new Array(4).fill(false), true, false, true, true],
-      T4C56: [...new Array(4).fill(false), true, true, true, true],
-      T4C12d: [() => this.variables[0].cost + 1 < this.variables[1].cost, true, false, false, false, false, false, false],
-      T4C123d: [() => this.variables[0].cost + 1 < Math.min(this.variables[1].cost), true, true, false, false, false, () => this.variables[6].cost + 1 < this.variables[7].cost, true],
-      T4C456dC12rcvMS: [() => this.variables[0].cost + 1 < this.variables[1].cost && this.maxRho < this.lastPub, () => this.maxRho < this.lastPub, false, true, true, true, true, true],
-      T4C356dC12rcv: [() => this.variables[0].cost + 1 < this.variables[1].cost && this.maxRho < this.lastPub, () => this.maxRho < this.lastPub, true, false, true, true, true, true],
-      T4C3d66: [
-        false,
-        false,
-        () => this.variables[2].cost + 0.1 < (this.recursionValue ?? Infinity),
-        ...new Array(3).fill(false),
-        () =>
-          this.variables[6].cost + l10(10 + (this.variables[6].level % 10)) <= Math.min(this.variables[7].cost, this.variables[2].cost) &&
-          this.variables[6].cost + l10(10 + (this.variables[6].level % 10)) + 1 < (this.recursionValue ?? Infinity),
-        () => this.variables[7].cost + 0.5 < (this.recursionValue ?? Infinity) && (this.curMult < 1 || this.variables[7].cost + l10(1.5) <= this.variables[2].cost),
-      ],
-    };
-    const condition = conditions[this.strat].map((v) => (typeof v === "function" ? v : () => v));
-    return condition;
+const T4: TheoryInterface<theory> = {
+  simulate: t4,
+  converter
+};
+
+export default T4;
+
+async function t4(data: theoryData<theory>): Promise<simResult<theory>> {
+  let res: simResult<theory>;
+  if(!data.strat.includes("Coast")) {
+    const sim = new t4Sim(data);
+    res = await sim.simulate();
   }
-  getMilestoneConditions() {
-    const conditions: Array<conditionFunction> = [() => true, () => true, () => true, () => this.milestones[0] > 0, () => this.milestones[0] > 1, () => this.milestones[0] > 2, () => true, () => true];
+  else {
+    let data2: theoryData<theory> = JSON.parse(JSON.stringify(data));
+    data2.strat = data2.strat.replace("Coast", "") as stratType[theory];
+    const sim1 = new t4Sim(data2);
+    const res1 = await sim1.simulate();
+    const lastQ1 = getLastLevel("q1", res1.boughtVars);
+    const lastQ2 = getLastLevel("q2", res1.boughtVars);
+    const lastC3 = getLastLevel("c3", res1.boughtVars);
+    const lastC4 = getLastLevel("c4", res1.boughtVars);
+    const lastC5 = getLastLevel("c5", res1.boughtVars);
+    const lastC6 = getLastLevel("c6", res1.boughtVars);
+    const sim2 = new t4Sim(data);
+    if (data2.strat === "T4C56" || data2.strat === "T4C356dC12rcv" || data2.strat === "T4C456dC12rcvMS") {
+      sim2.variables[4].setOriginalCap(lastC5);
+      sim2.variables[4].configureCap(1);
+
+      sim2.variables[5].setOriginalCap(lastC6);
+      sim2.variables[5].configureCap(1);
+    }
+    if (data2.strat === "T4C3d" || data2.strat === "T4C3" || data2.strat === "T4C356dC12rcv") {
+      sim2.variables[2].setOriginalCap(lastC3);
+      sim2.variables[2].configureCap(3);
+    }
+    if (data2.strat === "T4C456dC12rcvMS") {
+      sim2.variables[3].setOriginalCap(lastC4);
+      sim2.variables[3].configureCap(1);
+    }
+    sim2.variables[6].setOriginalCap(lastQ1);
+    if(data2.strat.includes("T4C3d")) {
+      sim2.variables[6].configureCap(3);
+    }
+    else {
+      sim2.variables[6].configureCap(4);
+    }
+    sim2.variables[7].setOriginalCap(lastQ2);
+    sim2.variables[7].configureCap(1);
+    res = getBestResult(await sim2.simulate(), res1);
+  }
+  return res;
+}
+
+class t4Sim extends traditionalTheoryClass<theory> {
+  q: number;
+
+  getBuyingConditions(): conditionFunction[] {
+    const c3d: (boolean | conditionFunction)[] = [
+      false,
+      false,
+      true,
+      ...new Array(3).fill(false),
+      () => this.variables[6].cost + l10(10 + this.variables[6].level % 10) <= Math.min(this.variables[7].cost, this.variables[2].cost),
+      () => this.curMult < 1 || this.variables[7].cost + l10(3) <= this.variables[2].cost,
+    ];
+    const c3dCoast: (boolean | conditionFunction)[] = [
+      false,
+      false,
+      () => this.variables[2].shouldBuy,
+      ...new Array(3).fill(false),
+      () => this.variables[6].shouldBuy && (this.variables[6].cost + l10(10 + this.variables[6].level % 10)) <= Math.min(this.variables[7].cost, this.variables[2].cost),
+      () => this.variables[7].shouldBuy && (this.curMult < 1 || this.variables[7].cost + l10(1.5) <= this.variables[2].cost),
+    ];
+
+    const c12d: (boolean | conditionFunction)[] = [
+      () => this.variables[0].cost + l10((1 - 1 / 2) / (1 - (10 + this.variables[0].level % 10) / (11 + this.variables[0].level % 10))) < this.variables[1].cost,
+      true,
+      ...new Array(6).fill(false)
+    ];
+
+    const c356dC12rcv: conditionFunction[] = [
+      () => {
+        if (this.maxRho >= this.lastPubRho) return false;
+
+        return this.variables[0].cost + l10((1 - 1 / 2) / (1 - (10 + this.variables[0].level % 10) / (11 + this.variables[0].level % 10))) < Math.min(this.variables[1].cost, this.variables[2].cost);
+      },
+      () => this.maxRho < this.lastPubRho,
+      () => true,
+      () => false,
+      () => {
+        if (this.maxRho < this.lastPubRho) return true;
+
+        // Yes, c5 uses c6 cost instead of its own. No, I don't know why.
+        return this.variables[5].cost + l10((1 - 1 / 2) / (1 - 1 / 10)) < this.variables[2].cost;
+      },
+      () => true,
+      () => this.variables[6].cost + l10((1 - 1 / 2) / (1 - (10 + this.variables[6].level % 10) / (11 + this.variables[6].level % 10))) < this.variables[7].cost,
+      () => true
+    ];
+    const c356dC12rcvCoast: conditionFunction[] = [
+      c356dC12rcv[0],
+      c356dC12rcv[1],
+      () => this.variables[2].shouldBuy && c356dC12rcv[2](),
+      c356dC12rcv[3],
+      () => this.variables[4].shouldBuy && c356dC12rcv[4](),
+      () => this.variables[5].shouldBuy && c356dC12rcv[5](),
+      () => this.variables[6].shouldBuy && c356dC12rcv[6](),
+      () => this.variables[7].shouldBuy && c356dC12rcv[7](),
+    ];
+
+    const c456dC12rcvMS: conditionFunction[] = [
+      () => this.variables[0].cost + 1 < Math.min(this.variables[1].cost, this.variables[3].cost, this.variables[4].cost) && this.maxRho < this.lastPubRho,
+      () => this.maxRho < this.lastPubRho,
+      () => false,
+      () => true,
+      () => true,
+      () => true,
+      () => this.variables[6].cost + 1 < this.variables[7].cost,
+      () => true
+    ];
+    const c456dC12rcvMSCoast: conditionFunction[] = [
+      c456dC12rcvMS[0],
+      c456dC12rcvMS[1],
+      c456dC12rcvMS[2],
+      () => this.variables[3].shouldBuy && c456dC12rcvMS[3](),
+      () => this.variables[4].shouldBuy && c456dC12rcvMS[4](),
+      () => this.variables[5].shouldBuy && c456dC12rcvMS[5](),
+      () => this.variables[6].shouldBuy && c456dC12rcvMS[6](),
+      () => this.variables[7].shouldBuy && c456dC12rcvMS[7](),
+    ];
+
+    const c56: (boolean | conditionFunction)[] = [
+      ...new Array(4).fill(false),
+      true,
+      true,
+      true,
+      true
+    ];
+    const c56Coast: (boolean | conditionFunction)[] = [
+      ...new Array(4).fill(false),
+      () => this.variables[4].shouldBuy,
+      () => this.variables[5].shouldBuy,
+      () => this.variables[6].shouldBuy,
+      () => this.variables[7].shouldBuy
+    ];
+
+    const c5: (boolean | conditionFunction)[] = [
+      ...new Array(4).fill(false),
+      true,
+      false,
+      true,
+      true
+    ];
+
+    const conditions: Record<stratType[theory], (boolean | conditionFunction)[]> = {
+      T4C3d: c3d,
+      T4C3dCoast: c3dCoast,
+      T4C3Coast: [
+        false,
+        false,
+        () => this.variables[2].shouldBuy,
+        ...new Array(3).fill(false),
+        () => this.variables[6].shouldBuy,
+        () => this.variables[7].shouldBuy,
+      ],
+      T4C3: [false, false, true, ...new Array(3).fill(false), true, true],
+      T4C3dC12rcv: [
+        () => this.variables[0].cost + l10((1 - 1 / 2) / (1 - (10 + this.variables[0].level % 10) / (11 + this.variables[0].level % 10))) < Math.min(this.variables[1].cost, this.variables[2].cost) && this.maxRho < this.lastPubRho,
+        () => this.maxRho < this.lastPubRho,
+        true,
+        ...new Array(3).fill(false),
+        () => this.variables[6].cost + 1 < this.variables[7].cost,
+        true
+      ],
+      T4C356dC12rcv: c356dC12rcv,
+      T4C356dC12rcvCoast: c356dC12rcvCoast,
+      T4C456dC12rcvMS: c456dC12rcvMS,
+      T4C456dC12rcvMSCoast: c456dC12rcvMSCoast,
+      T4C123d: [
+        () => this.variables[0].cost + l10((1 - 1 / 2) / (1 - (10 + this.variables[0].level % 10) / (11 + this.variables[0].level % 10))) < Math.min(this.variables[1].cost, this.variables[2].cost),
+        true,
+        true,
+        false,
+        false,
+        false,
+        () => this.variables[6].cost + 1 < this.variables[7].cost,
+        true
+      ],
+      T4C123: [
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        true,
+        true
+      ],
+      T4C12d: c12d,
+      T4C12: [
+        true,
+        true,
+        ...new Array(6).fill(false)
+      ],
+      T4C56: c56,
+      T4C56Coast: c56Coast,
+      T4C4: [
+        ...new Array(3).fill(false),
+        true,
+        false,
+        false,
+        true,
+        true],
+      T4C4d: [
+        ...new Array(3).fill(false),
+        true,
+        false,
+        false,
+        () => this.variables[6].cost + l10((1 - 1 / 2) / (1 - (10 + this.variables[6].level % 10) / (11 + this.variables[6].level % 10))) <= Math.min(this.variables[7].cost, this.variables[3].cost),
+        () => this.curMult < 1 || this.variables[7].cost + l10(1.5) <= this.variables[3].cost,
+      ],
+      T4C5: c5,
+      T4: new Array(8).fill(true),
+    };
+    return toCallables(conditions[this.strat]);
+  }
+  getVariableAvailability() {
+    const conditions: conditionFunction[] = [
+      () => true,
+      () => true,
+      () => true,
+      () => this.milestones[0] > 0,
+      () => this.milestones[0] > 1,
+      () => this.milestones[0] > 2,
+      () => true,
+      () => true
+    ];
     return conditions;
   }
-  getMilestoneTree() {
-    const tree: { [key in stratType[theory]]: Array<Array<number>> } = {
-      T4: [
-        [0, 0, 0],
-        [1, 0, 0],
-        [2, 0, 0],
-        [3, 0, 0],
-        [3, 0, 1],
-        [3, 0, 2],
-        [3, 0, 3],
-        [3, 1, 3],
-      ],
-
-      T4C12: [
-        [0, 0, 0],
-        [0, 1, 0],
-      ],
-      T4C3: [
-        [0, 0, 0],
-        [0, 0, 1],
-        [0, 0, 2],
-        [0, 0, 3],
-      ],
-      T4C4: [
-        [0, 0, 0],
-        [1, 0, 0],
-        [1, 0, 1],
-        [1, 0, 2],
-        [1, 0, 3],
-      ],
-      T4C5: [
-        [0, 0, 0],
-        [1, 0, 0],
-        [2, 0, 0],
-        [2, 0, 1],
-        [2, 0, 2],
-        [2, 0, 3],
-      ],
-      T4C56: [
-        [0, 0, 0],
-        [1, 0, 0],
-        [2, 0, 0],
-        [3, 0, 0],
-        [3, 0, 1],
-        [3, 0, 2],
-        [3, 0, 3],
-        [3, 0, 3],
-      ],
-      T4C12d: [
-        [0, 0, 0],
-        [0, 1, 0],
-      ],
-      T4C123d: [
-        [0, 0, 0],
-        [0, 1, 0],
-        [0, 1, 1],
-        [0, 1, 2],
-        [0, 1, 3],
-      ],
-      T4C456dC12rcvMS: [[0, 0, 0]],
-      T4C356dC12rcv: [
-        [0, 0, 0],
-        [0, 1, 0],
-        [0, 1, 1],
-        [0, 1, 2],
-        [0, 1, 3],
-        [1, 1, 3],
-        [2, 1, 3],
-        [3, 1, 3],
-      ],
-      T4C3d66: [
-        [0, 0, 0],
-        [0, 0, 1],
-        [0, 0, 2],
-        [0, 0, 3],
-      ],
-    };
-    return tree[this.strat];
-  }
-  getTotMult(val: number) {
-    return Math.max(0, val * 0.165 - l10(4)) + l10((this.sigma / 20) ** (this.sigma < 65 ? 0 : this.sigma < 75 ? 1 : this.sigma < 85 ? 2 : 3));
-  }
-  updateMilestones(): void {
-    const stage = Math.min(7, Math.floor(Math.max(this.lastPub, this.maxRho) / 25));
-    this.milestones = this.milestoneTree[Math.min(this.milestoneTree.length - 1, stage)];
-
-    if (this.strat === "T4C456dC12rcvMS") {
-      const max = [3, 1, 3];
-      this.milestones = [0, 0, 0];
-
-      let priority;
-      if (this.maxRho < this.lastPub) {
-        priority = [2, 3, 1];
-      } else if (this.t % 100 < 50) {
-        priority = [3, 1, 2];
-      } else {
-        priority = [1, 3, 2];
+  getMilestonePriority(): number[] {
+    switch (this.strat) {
+      case "T4C3d": return [2];
+      case "T4C3Coast": return [2];
+      case "T4C3dCoast": return [2];
+      case "T4C3": return [2];
+      case "T4C3dC12rcv": return [1, 2];
+      case "T4C356dC12rcv": case "T4C356dC12rcvCoast": return [1, 2, 0];
+      case "T4C456dC12rcvMS": case "T4C456dC12rcvMSCoast": {
+        if (this.maxRho < this.lastPubRho) return [1, 2, 0]
+        else if (this.t % 100 < 50) return [2, 0, 1]
+        else return [0, 2, 1];
       }
-
-      let milestoneCount = stage;
-      this.milestones = [0, 0, 0];
-      for (let i = 0; i < priority.length; i++) {
-        while (this.milestones[priority[i] - 1] < max[priority[i] - 1] && milestoneCount > 0) {
-          this.milestones[priority[i] - 1]++;
-          milestoneCount--;
-        }
+      case "T4C123": case "T4C123d": return [1, 2];
+      case "T4C12": case "T4C12d": return [1];
+      case "T4C56": case "T4C56Coast": return [0, 2];
+      case "T4C4": {
+        this.milestonesMax = [1, 0, 3];
+        return [0, 2];
       }
+      case "T4C4d": {
+        this.milestonesMax = [1, 0, 3];
+        return [0, 2];
+      }
+      case "T4C5": {
+        this.milestonesMax = [2, 0, 3];
+        return [0, 2];
+      }
+      case "T4": return [0, 2, 1];
     }
   }
-  constructor(data: theoryData) {
-    super(data);
-    this.totMult = this.getTotMult(data.rho);
-    this.recursionValue = <number>data.recursionValue;
-    this.rho = 0;
+  constructor(data: theoryData<theory>) {
+    super(data, converter, {
+      pubUnlockRho: 9
+    });
     this.q = 0;
-    this.curMult = 0;
-    //initialize variables
-    this.variables = [
-      new Variable({ cost: new ExponentialCost(5, 1.305), stepwisePowerSum: { default: true }, firstFreeCost: true }),
-      new Variable({ cost: new ExponentialCost(20, 3.75), varBase: 2 }),
-      new Variable({ cost: new ExponentialCost(2000, 2.468), varBase: 2 }),
-      new Variable({ cost: new ExponentialCost(1e4, 4.85), varBase: 3 }),
-      new Variable({ cost: new ExponentialCost(1e8, 12.5), varBase: 5 }),
-      new Variable({ cost: new ExponentialCost(1e10, 58), varBase: 10 }),
-      new Variable({ cost: new ExponentialCost(1e3, 100), stepwisePowerSum: { default: true } }),
-      new Variable({ cost: new ExponentialCost(1e4, 1000), varBase: 2 }),
-    ];
-    this.variableSum = 0;
-    this.varNames = ["c1", "c2", "c3", "c4", "c5", "c6", "q1", "q2"];
+    this.milestoneUnlockSteps = 25;
     //milestones  [terms, c1exp, multQdot]
-    this.milestones = [0, 0, 0];
-    this.conditions = this.getBuyingConditions();
-    this.milestoneConditions = this.getMilestoneConditions();
-    this.milestoneTree = this.getMilestoneTree();
+    this.milestonesMax = [3, 1, 3];
+    this.variables = [
+      new Variable({ currency: this.rho, name: "c1", cost: new FirstFreeCost(new ExponentialCost(5, 1.305)), valueScaling: new StepwisePowerSumValue() }),
+      new Variable({ currency: this.rho, name: "c2", cost: new ExponentialCost(20, 3.75), valueScaling: new ExponentialValue(2) }),
+      new Variable({ currency: this.rho, name: "c3", cost: new ExponentialCost(2000, 2.468), valueScaling: new ExponentialValue(2) }),
+      new Variable({ currency: this.rho, name: "c4", cost: new ExponentialCost(1e4, 4.85), valueScaling: new ExponentialValue(3) }),
+      new Variable({ currency: this.rho, name: "c5", cost: new ExponentialCost(1e8, 12.5), valueScaling: new ExponentialValue(5) }),
+      new Variable({ currency: this.rho, name: "c6", cost: new ExponentialCost(1e10, 58), valueScaling: new ExponentialValue(10) }),
+      new Variable({ currency: this.rho, name: "q1", cost: new ExponentialCost(1e3, 100), valueScaling: new StepwisePowerSumValue() }),
+      new Variable({ currency: this.rho, name: "q2", cost: new ExponentialCost(1e4, 1000), valueScaling: new ExponentialValue(2) }),
+    ];
     this.updateMilestones();
   }
-  async simulate(data: theoryData) {
-    if ((this.recursionValue === null || this.recursionValue === undefined) && this.strat === "T4C3d66" && global.forcedPubTime === Infinity) {
-      data.recursionValue = Number.MAX_VALUE;
-      const tempSim = await new t4Sim(data).simulate(data);
-      this.recursionValue = tempSim[9][0];
-    }
-    let pubCondition = false;
-    while (!pubCondition) {
+  async simulate(): Promise<simResult<theory>> {
+    while (!this.endSimulation()) {
       if (!global.simulating) break;
-      if ((this.ticks + 1) % 500000 === 0) await sleep();
       this.tick();
-      if (this.rho > this.maxRho) this.maxRho = this.rho;
-      if (this.lastPub < 176) this.updateMilestones();
-      this.curMult = 10 ** (this.getTotMult(this.maxRho) - this.totMult);
+      this.updateSimStatus();
+      if (this.lastPubRho < 176) this.updateMilestones();
       this.buyVariables();
-      pubCondition = global.forcedPubTime !== Infinity ? this.t > global.forcedPubTime : (this.t > this.pubT * 2 || this.pubRho > this.cap[0]) && this.pubRho > 9;
-      this.ticks++;
+      if(this.variables[6].shouldFork) await this.doForkVariable(6);
+      if(this.variables[7].shouldFork) await this.doForkVariable(7);
+      if(this.variables[2].shouldFork) await this.doForkVariable(2);
+      this.pubTableCollector.collectData(this);
     }
-    this.pubMulti = 10 ** (this.getTotMult(this.pubRho) - this.totMult);
-    const result = createResult(this, this.strat === "T4C3d66" ? ` q1:${this.variables[6].level} q2:${this.variables[7].level}` : "");
-
-    while (this.boughtVars[this.boughtVars.length - 1].timeStamp > this.pubT) this.boughtVars.pop();
-    global.varBuy.push([result[7], this.boughtVars]);
-
-    return result;
+    this.trimBoughtVars();
+    let stratExtra = '';
+    if (this.strat === "T4C56Coast") {
+      stratExtra = this.variables[6].prepareExtraForCap(getLastLevel("q1", this.boughtVars)) +
+          this.variables[7].prepareExtraForCap(getLastLevel("q2", this.boughtVars)) +
+          this.variables[4].prepareExtraForCap(getLastLevel("c5", this.boughtVars)) +
+          this.variables[5].prepareExtraForCap(getLastLevel("c6", this.boughtVars));
+    } else if (this.strat === "T4C356dC12rcvCoast") {
+      stratExtra = this.variables[6].prepareExtraForCap(getLastLevel("q1", this.boughtVars)) +
+          this.variables[7].prepareExtraForCap(getLastLevel("q2", this.boughtVars)) +
+          this.variables[2].prepareExtraForCap(getLastLevel("c3", this.boughtVars)) +
+          this.variables[4].prepareExtraForCap(getLastLevel("c5", this.boughtVars)) +
+          this.variables[5].prepareExtraForCap(getLastLevel("c6", this.boughtVars));
+    } else if (this.strat === "T4C456dC12rcvMSCoast") {
+      stratExtra = this.variables[6].prepareExtraForCap(getLastLevel("q1", this.boughtVars)) +
+          this.variables[7].prepareExtraForCap(getLastLevel("q2", this.boughtVars)) +
+          this.variables[3].prepareExtraForCap(getLastLevel("c4", this.boughtVars)) +
+          this.variables[4].prepareExtraForCap(getLastLevel("c5", this.boughtVars)) +
+          this.variables[5].prepareExtraForCap(getLastLevel("c6", this.boughtVars));
+    } else if (this.strat.includes("Coast")) {
+      stratExtra = this.variables[6].prepareExtraForCap(getLastLevel("q1", this.boughtVars)) +
+          this.variables[7].prepareExtraForCap(getLastLevel("q2", this.boughtVars)) +
+          this.variables[2].prepareExtraForCap(getLastLevel("c3", this.boughtVars));
+    }
+    return getBestResult(this.createResult(stratExtra), this.bestForkRes);
   }
   tick() {
     const vq1 = this.variables[6].value;
     const vq2 = this.variables[7].value;
 
-    const qdot = l10(2) * this.milestones[2] + vq1 + vq2 - add(0, this.q);
-    this.q = add(this.q, qdot + l10(this.dt));
-
-    const rhodot = this.totMult + this.variableSum;
-    this.rho = add(this.rho, rhodot + l10(this.dt));
-
-    this.t += this.dt / 1.5;
-    this.dt *= this.strat === "T4C3d66" && this.recursionValue === Number.MAX_VALUE ? Math.min(1.3, this.ddt * 10) : this.ddt;
-    if (this.maxRho < this.recovery.value) this.recovery.time = this.t;
-
-    this.tauH = (this.maxRho - this.lastPub) / (this.t / 3600);
-    if (this.maxTauH < this.tauH || this.maxRho >= this.cap[0] - this.cap[1] || this.pubRho < 9 || global.forcedPubTime !== Infinity) {
-      this.maxTauH = this.tauH;
-      this.pubT = this.t;
-      this.pubRho = this.maxRho;
-    }
-  }
-  buyVariables() {
-    for (let i = this.variables.length - 1; i >= 0; i--)
-      while (true) {
-        if (this.rho > this.variables[i].cost && this.conditions[i]() && this.milestoneConditions[i]()) {
-          if (this.maxRho + 5 > this.lastPub) {
-            this.boughtVars.push({ variable: this.varNames[i], level: this.variables[i].level + 1, cost: this.variables[i].cost, timeStamp: this.t });
-          }
-          this.rho = subtract(this.rho, this.variables[i].cost);
-          this.variables[i].buy();
-        } else break;
-      }
+    const p = add(this.q, 0) * 2
+    this.q = subtract(add(p, l10(2) * (1 + this.milestones[2]) + vq1 + vq2 + l10(this.dt)) / 2, 0)
 
     const vc1 = this.variables[0].value * (1 + 0.15 * this.milestones[1]);
     const vc2 = this.variables[1].value;
-    this.variableSum = vc1 + vc2;
-    if (this.variables[2].level > 0) this.variableSum = add(this.variableSum, this.variables[2].value + this.q);
-    if (this.variables[3].level > 0) this.variableSum = add(this.variableSum, this.variables[3].value + this.q * 2);
-    if (this.variables[4].level > 0) this.variableSum = add(this.variableSum, this.variables[4].value + this.q * 3);
-    if (this.variables[5].level > 0) this.variableSum = add(this.variableSum, this.variables[5].value + this.q * 4);
+    let variableSum = vc1 + vc2;
+    variableSum = add(variableSum, this.variables[2].value + this.q);
+    if (this.milestones[0] >= 1) variableSum = add(variableSum, this.variables[3].value + this.q * 2);
+    if (this.milestones[0] >= 2) variableSum = add(variableSum, this.variables[4].value + this.q * 3);
+    if (this.milestones[0] >= 3) variableSum = add(variableSum, this.variables[5].value + this.q * 4);
+
+    const rhodot = this.totMult + variableSum;
+    this.rho.add(rhodot + l10(this.dt));
+  }
+
+  onVariablePurchased(id: number) {
+    if(
+        [2, 6, 7].includes(id) &&
+        this.strat.includes("Coast") &&
+        this.variables[id].shouldBuy &&
+        this.variables[id].coastingCapReached()
+    ) {
+      this.variables[id].shouldFork = true;
+    }
+  }
+
+  copyFrom(other: this) {
+    super.copyFrom(other);
+    this.q = other.q;
+  }
+  copy() {
+    let newsim = new t4Sim(super.getDataForCopy());
+    newsim.copyFrom(this);
+    return newsim;
   }
 }

@@ -1,50 +1,24 @@
-import { formatNumber, round, qs, event } from "../Utils/helpers.js";
-import { getSimState, setSimState } from "./simState.js";
+import { formatNumber, getddtFromSlider, getdtFromSlider } from "../Utils/helpers";
+import { event } from "../Utils/DOMhelpers";
+import UI from "./elements";
 
-const settingsBtn = <HTMLButtonElement>qs(".settingsBtn");
-const settingsCloseBtn = <HTMLButtonElement>qs(".settingsCloseBtn");
-const settingsModal = <HTMLDialogElement>qs(".settings");
-
-event(settingsBtn, "pointerdown", () => {
-  settingsModal.showModal();
-  document.body.style.overflow = "hidden";
+event(UI.settings.dtSlider, "input", () => {
+  UI.settings.dtOtp.textContent = formatNumber(getdtFromSlider(parseFloat(UI.settings.dtSlider.value)), 4);
 });
 
-event(settingsCloseBtn, "pointerdown", () => {
-  settingsModal.close();
-  document.body.style.overflow = "auto";
+event(UI.settings.ddtSlider, "input", () => {
+  UI.settings.ddtOtp.textContent = formatNumber(getddtFromSlider(parseFloat(UI.settings.ddtSlider.value)), 7)
 });
 
-const dtSlider = <HTMLInputElement>qs(".dt");
-const dtOtp = qs(".dtOtp");
-
-const ddtSlider = <HTMLInputElement>qs(".ddt");
-const ddtOtp = qs(".ddtOtp");
-
-event(
-  dtSlider,
-  "input",
-  () => (dtOtp.textContent = dtSlider.value === "0" ? "0.15" : dtSlider.value === "10" ? "5" : String(formatNumber(0.15 + 2 ** parseFloat(dtSlider.value) * (4.9 / (1 + 2 ** parseFloat(dtSlider.max))), 4)))
+event(UI.settings.boughtVarsDeltaSlider, "input", () => 
+  UI.settings.boughtVarsDeltaOtp.textContent = `e${UI.settings.boughtVarsDeltaSlider.value}ρ`
 );
 
-event(
-  ddtSlider,
-  "input",
-  () =>
-    (ddtOtp.textContent = ddtSlider.value === "0" ? "1" : ddtSlider.value === "10" ? "1.3" : String(round(1 + Number(formatNumber(3 ** parseFloat(ddtSlider.value) * (0.3 / 3 ** parseFloat(ddtSlider.max)), 2)), 7)))
-);
-
-const setState = qs(".setState");
-const getState = qs(".getState");
-
-event(setState, "pointerdown", () => setSimState());
-event(getState, "pointerdown", () => getSimState());
-
-event(qs(".resetSettings"), "pointerdown", () => {
-  dtSlider.value = "8.1943";
-  dtOtp.textContent = "1.5";
-  ddtSlider.value = "2.71233";
-  ddtOtp.textContent = "1.0001";
+event(UI.settings.resetBtn, "pointerdown", () => {
+  UI.settings.dtSlider.value = "8.1943";
+  UI.settings.dtOtp.textContent = "1.5";
+  UI.settings.ddtSlider.value = "2.71233";
+  UI.settings.ddtOtp.textContent = "1.0001";
+  UI.settings.boughtVarsDeltaSlider.value = "5";
+  UI.settings.boughtVarsDeltaOtp.textContent = "e5ρ";
 });
-
-// if(autoState)setTimeout(() => getSimState(), 500);

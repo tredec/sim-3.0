@@ -1,34 +1,121 @@
-import { global } from "../../Sim/main.js";
-import { add, createResult, l10, subtract, sleep } from "../../Utils/helpers.js";
-import Variable, { ExponentialCost } from "../../Utils/variable.js";
-import { specificTheoryProps, theoryClass, conditionFunction } from "../theory.js";
+import { global } from "../../Sim/main";
+import { ptDecodeFormat1 } from "../../Utils/ptDecode";
+import Variable from "../../Utils/variable";
+import { ExponentialValue, StepwisePowerSumValue } from "../../Utils/value";
+import { ExponentialCost, FirstFreeCost } from '../../Utils/cost';
+import { add, getBestResult, getLastLevel, l10, toCallables } from "../../Utils/helpers";
+import { prepareTable } from "./helpers/prepareTable";
 
-export default async function wsp(data: theoryData): Promise<simResult> {
-  const sim = new wspSim(data);
-  const res = await sim.simulate();
-  return res;
-}
+
+import { traditionalConverter } from "../../Utils/progressConversion";
+import traditionalTheoryClass from "../traditionalTheory";
+
+let activePubTable: Record<string, string> = {}
+let passivePubTable: Record<string, string> = {}
 
 type theory = "WSP";
 
-class wspSim extends theoryClass<theory> implements specificTheoryProps {
-  rho: number;
+const converter: ProgressValueConverterRho = traditionalConverter({
+  tauFactor: 0.4,
+  multExponent: 0.375
+});
+
+const WSP: TheoryInterface<theory> = {
+  simulate: wsp,
+  converter
+};
+
+export default WSP;
+
+async function wsp(data: theoryData<theory>): Promise<simResult<theory>> {
+  if(Object.keys(activePubTable).length === 0) {
+    const {default: rawActivePubTable} = await import("./helpers/table_wsp_0_1_active_coast_coded.json");
+    activePubTable = prepareTable(await ptDecodeFormat1(rawActivePubTable), "000");
+  }
+  if(Object.keys(passivePubTable).length === 0) {
+    const {default: rawPassivePubTable} = await import("./helpers/table_wsp_0_1_passive_coast_coded.json");
+    passivePubTable = prepareTable(await ptDecodeFormat1(rawPassivePubTable), "000");
+  }
+  let res: simResult<theory>;
+  if(data.strat.includes("Coast")) {
+    let data2: theoryData<theory> = {
+      ...data,
+      strat: data.strat.replace("PT", "").replace("Coast", "").replace("PostRecovery", "") as stratType[theory]
+    };
+    const sim1 = new wspSim(data2);
+    const res1 = await sim1.simulate();
+    const lastQ1 = getLastLevel("q1", res1.boughtVars);
+    let sim = new wspSim(data);
+    sim.variables[0].setOriginalCap(lastQ1);
+    if(data.strat.includes("WSPd")) {
+      // For WSPd, it is always either skip 0, 1 or 2.
+      sim.variables[0].configureCap(2);
+    }
+    else {
+      if(converter.convertTo(data.input, "rho") >= 300) {
+        sim.variables[0].configureCap(10);
+      }
+      else {
+        sim.variables[0].configureCap(19);
+      }
+    }
+    res = await sim.simulate();
+
+  }
+  else {
+    const sim = new wspSim(data);
+    res = await sim.simulate();
+  }
+  return res;
+}
+
+class wspSim extends traditionalTheoryClass<theory> {
   q: number;
   S: number;
+  updateS_flag: boolean;
 
-  getBuyingConditions() {
+  getBuyingConditions(): conditionFunction[] {
     let c1weight = 0;
-    if (this.lastPub >= 25) c1weight = l10(3);
-    if (this.lastPub >= 40) c1weight = 1;
-    if (this.lastPub >= 200) c1weight = l10(50);
-    if (this.lastPub >= 400) c1weight = 3;
-    if (this.lastPub >= 700) c1weight = 10000;
-    const conditions: { [key in stratType[theory]]: Array<boolean | conditionFunction> } = {
+    if (this.lastPubRho >= 25) c1weight = l10(3);
+    if (this.lastPubRho >= 40) c1weight = 1;
+    if (this.lastPubRho >= 200) c1weight = l10(50);
+    if (this.lastPubRho >= 400) c1weight = 3;
+    if (this.lastPubRho >= 700) c1weight = 10000;
+
+    const WSPStopC1CoastQ1 = toCallables([
+      () => this.variables[0].shouldBuy,
+      true,
+      true,
+      () => this.lastPubRho < 450 || this.t < 15,
+      true
+    ]);
+    const WSPdStopC1CoastQ1 = toCallables([
+      () =>
+          this.variables[0].shouldBuy && (this.variables[0].cost + l10(6 + (this.variables[0].level % 10)) <
+        Math.min(this.variables[1].cost, this.variables[2].cost, this.milestones[1] > 0 ? this.variables[4].cost : Infinity)),
+      true,
+      true,
+      () =>
+        this.variables[3].cost + c1weight <
+        Math.min(this.variables[1].cost, this.variables[2].cost, this.milestones[1] > 0 ? this.variables[4].cost : Infinity) || this.t < 15,
+      true,
+    ]);
+
+    let conditions: Record<stratType[theory], (boolean | conditionFunction)[]> = {
       WSP: [true, true, true, true, true],
-      WSPStopC1: [true, true, true, () => this.lastPub < 450 || this.t < 15, true],
+      WSPStopC1: [true, true, true, () => this.lastPubRho < 450 || this.t < 15, true],
+      WSPStopC1Coast: WSPStopC1CoastQ1,
+      WSPPTStopC1Coast: WSPStopC1CoastQ1,
+      WSPPostRecoveryStopC1Coast: [
+        () => this.maxRho <= this.lastPubRho ? WSPStopC1CoastQ1[0]() : WSPdStopC1CoastQ1[0](),
+        true,
+        true,
+        () => this.maxRho <= this.lastPubRho ? WSPStopC1CoastQ1[3]() : WSPdStopC1CoastQ1[3](),
+        true,
+      ],
       WSPdStopC1: [
         () =>
-          this.variables[0].cost + l10(8 + (this.variables[0].level % 10)) <
+          this.variables[0].cost + l10(6 + (this.variables[0].level % 10)) <
           Math.min(this.variables[1].cost, this.variables[2].cost, this.milestones[1] > 0 ? this.variables[4].cost : Infinity),
         true,
         true,
@@ -37,51 +124,23 @@ class wspSim extends theoryClass<theory> implements specificTheoryProps {
             Math.min(this.variables[1].cost, this.variables[2].cost, this.milestones[1] > 0 ? this.variables[4].cost : Infinity) || this.t < 15,
         true,
       ],
+      WSPdStopC1Coast: WSPdStopC1CoastQ1,
+      WSPdPTStopC1Coast: WSPdStopC1CoastQ1,
     };
-    const condition = conditions[this.strat].map((v) => (typeof v === "function" ? v : () => v));
-    return condition;
+    return toCallables(conditions[this.strat]);
   }
-  getMilestoneConditions() {
-    const conditions: Array<conditionFunction> = [() => true, () => true, () => true, () => true, () => this.milestones[1] > 0];
-    return conditions;
+  getVariableAvailability(): conditionFunction[] {
+    return [() => true, () => true, () => true, () => true, () => this.milestones[1] > 0];
   }
-  getMilestoneTree() {
-    const globalOptimalRoute = [
-      [0, 0, 0],
-      [0, 0, 1],
-      [0, 0, 2],
-      [0, 0, 3],
-      [0, 1, 3],
-      [1, 1, 3],
-      [2, 1, 3],
-      [3, 1, 3],
-      [4, 1, 3],
-    ];
-    const tree: { [key in stratType[theory]]: Array<Array<number>> } = {
-      WSP: globalOptimalRoute,
-      WSPStopC1: globalOptimalRoute,
-      WSPdStopC1: globalOptimalRoute,
-    };
-    return tree[this.strat];
+  getMilestonePriority(): number[] {
+    return [2, 1, 0];
   }
-
-  getTotMult(val: number) {
-    return Math.max(0, val * this.tauFactor * 0.375);
-  }
-  updateMilestones() {
-    let stage = 0;
-    const points = [10, 25, 40, 55, 70, 100, 140, 200];
-    for (let i = 0; i < points.length; i++) {
-      if (Math.max(this.lastPub, this.maxRho) >= points[i]) stage = i + 1;
-    }
-    this.milestones = this.milestoneTree[Math.min(this.milestoneTree.length - 1, stage)];
-  }
-  srK_helper = (x: number) => {
+  srK_helper(x: number): number {
     const x2 = x * x;
     return Math.log(x2 + 1 / 6 + 1 / 120 / x2 + 1 / 810 / x2 / x2) / 2 - 1;
   };
 
-  sineRatioK = (n: number, x: number, K = 5) => {
+  sineRatioK(n: number, x: number, K = 5): number {
     if (n < 1 || x >= n + 1) return 0;
     const N = n + 1 + K,
       x2 = x * x,
@@ -98,51 +157,60 @@ class wspSim extends theoryClass<theory> implements specificTheoryProps {
     const chi = 10 ** (l10(Math.PI) + vc1 + vn - add(vc1, vn - l10(3) * this.milestones[2])) + 1;
     this.S = this.sineRatioK(this.variables[2].value, chi / Math.PI);
   }
-  constructor(data: theoryData) {
-    super(data);
-    this.totMult = this.getTotMult(data.rho);
-    this.rho = 0;
+  constructor(data: theoryData<theory>) {
+    super(data, converter, {
+      pubUnlockRho: 8
+    });
     this.q = 0;
-    //initialize variables
-    this.varNames = ["q1", "q2", "n", "c1", "c2"];
+    this.milestoneUnlocks = [10, 25, 40, 55, 70, 100, 140, 200];
+    this.milestonesMax = [4, 1, 3];
     this.variables = [
-      new Variable({ cost: new ExponentialCost(10, 3.38 / 4, true), stepwisePowerSum: { default: true }, firstFreeCost: true }),
-      new Variable({ cost: new ExponentialCost(1000, 3.38 * 3, true), varBase: 2 }),
-      new Variable({ cost: new ExponentialCost(20, 3.38, true) }),
-      new Variable({ cost: new ExponentialCost(50, 3.38 / 1.5, true), stepwisePowerSum: { base: 2, length: 50 } }),
-      new Variable({ cost: new ExponentialCost(1e10, 3.38 * 10, true), varBase: 2 }),
+      new Variable({ currency: this.rho, name: "q1", cost: new FirstFreeCost(new ExponentialCost(10, 3.38 / 4, true)), valueScaling: new StepwisePowerSumValue()}),
+      new Variable({ currency: this.rho, name: "q2", cost: new ExponentialCost(1000, 3.38 * 3, true), valueScaling: new ExponentialValue(2) }),
+      new Variable({ currency: this.rho, name: "n",  cost: new ExponentialCost(20, 3.38, true), valueScaling: new ExponentialValue(10) }),
+      new Variable({ currency: this.rho, name: "c1", cost: new ExponentialCost(50, 3.38 / 1.5, true), valueScaling: new StepwisePowerSumValue(2, 50, 1)}),
+      new Variable({ currency: this.rho, name: "c2", cost: new ExponentialCost(1e10, 3.38 * 10, true), valueScaling: new ExponentialValue(2) }),
     ];
     this.S = 0;
-    this.conditions = this.getBuyingConditions();
-    this.milestoneConditions = this.getMilestoneConditions();
-    this.milestoneTree = this.getMilestoneTree();
+    this.updateS_flag = false;
+    if(this.strat == "WSPdPTStopC1Coast" || this.strat == "WSPPTStopC1Coast") {
+      if (this.lastPubRho < 1499)
+      {
+        let pubSeek = (Math.round(this.lastPubRho * 10) / 10).toFixed(4);
+        let table: Record<string, string> =
+            this.strat.includes("WSPd") ? activePubTable : passivePubTable;
+        let nextRho = parseFloat(table[pubSeek]);
+        this.doSimEndConditions = () => false;
+        this.pubConditions.push(() => this.maxRho >= nextRho);
+      }
+    }
+
+    this.simEndConditions.push(() => this.curMult > 15);
     this.updateMilestones();
   }
-  async simulate() {
-    let pubCondition = false;
-    while (!pubCondition) {
+  async simulate(): Promise<simResult<theory>> {
+    while (!this.endSimulation()) {
       if (!global.simulating) break;
-      if ((this.ticks + 1) % 500000 === 0) await sleep();
       this.tick();
-      if (this.rho > this.maxRho) this.maxRho = this.rho;
-      if (this.lastPub < 200) this.updateMilestones();
-      this.curMult = 10 ** (this.getTotMult(this.maxRho) - this.totMult);
+      this.updateSimStatus();
+      if (this.lastPubRho < 200) this.updateMilestones();
       this.buyVariables();
-      pubCondition =
-        (global.forcedPubTime !== Infinity
-          ? this.t > global.forcedPubTime
-          : this.t > this.pubT * 2 || this.pubRho > this.cap[0] || this.curMult > 15) && this.pubRho > 8;
-      this.ticks++;
+      if(this.variables[0].shouldFork) await this.doForkVariable(0);
+      this.pubTableCollector.collectData(this);
     }
-    this.pubMulti = 10 ** (this.getTotMult(this.pubRho) - this.totMult);
-    const result = createResult(this, "");
-
-    while (this.boughtVars[this.boughtVars.length - 1].timeStamp > this.pubT) this.boughtVars.pop();
-    global.varBuy.push([result[7], this.boughtVars]);
-
-    return result;
+    this.trimBoughtVars();
+    let extra = '';
+    if(this.strat.includes("Coast")) {
+      extra += this.variables[0].prepareExtraForCap(getLastLevel("q1", this.boughtVars));
+    }
+    return getBestResult(this.createResult(extra), this.bestForkRes);
   }
   tick() {
+    if (this.updateS_flag) {
+      this.updateS_flag = false;
+      this.updateS();
+    }
+
     const vq1 = this.variables[0].value * (1 + 0.01 * this.milestones[0]);
 
     const qdot = Math.max(0, l10(this.dt) + this.S + this.variables[4].value);
@@ -150,32 +218,30 @@ class wspSim extends theoryClass<theory> implements specificTheoryProps {
     this.q = add(this.q, qdot);
 
     const rhodot = this.totMult + vq1 + this.variables[1].value + this.q + l10(this.dt);
-    this.rho = add(this.rho, rhodot);
-
-    this.t += this.dt / 1.5;
-    this.dt *= this.ddt;
-    if (this.maxRho < this.recovery.value) this.recovery.time = this.t;
-
-    this.tauH = (this.maxRho - this.lastPub) / (this.t / 3600);
-    if (this.maxTauH < this.tauH || this.maxRho >= this.cap[0] - this.cap[1] || this.pubRho < 8 || global.forcedPubTime !== Infinity) {
-      this.maxTauH = this.tauH;
-      this.pubT = this.t;
-      this.pubRho = this.maxRho;
+    this.rho.add(rhodot);
+  }
+  onVariablePurchased(id: number): void {
+    if (id === 2 || id === 4) this.updateS_flag = true;
+    if(
+        id === 0 &&
+        this.strat.includes("Coast") &&
+        this.variables[id].shouldBuy &&
+        this.variables[id].coastingCapReached() &&
+        // For WSP: no need to go over original cap:
+        !this.variables[id].aboveOriginalCap()
+    ) {
+      this.variables[id].shouldFork = true;
     }
   }
-  buyVariables() {
-    let updateS_flag = false;
-    for (let i = this.variables.length - 1; i >= 0; i--)
-      while (true) {
-        if (this.rho > this.variables[i].cost && this.conditions[i]() && this.milestoneConditions[i]()) {
-          this.rho = subtract(this.rho, this.variables[i].cost);
-          if (this.maxRho + 5 > this.lastPub) {
-            this.boughtVars.push({ variable: this.varNames[i], level: this.variables[i].level + 1, cost: this.variables[i].cost, timeStamp: this.t });
-          }
-          this.variables[i].buy();
-          if (i === 2 || i === 4) updateS_flag = true;
-        } else break;
-      }
-    if (updateS_flag) this.updateS();
+  copyFrom(other: this) {
+    super.copyFrom(other)
+    this.updateS_flag = other.updateS_flag;
+    this.S = other.S;
+    this.q = other.q;
+  }
+  copy() {
+    let sim = new wspSim(this.getDataForCopy());
+    sim.copyFrom(this);
+    return sim;
   }
 }
